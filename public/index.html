@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>A.T.D XMD v3 — Pair Website</title>
+<style>
+  * { box-sizing: border-box; margin: 0; font-family: 'Segoe UI', system-ui, sans-serif; }
+  body { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px;
+         background: radial-gradient(circle at top, #3b0764, #0f0524 60%); color: #fff; }
+  .card { width: 100%; max-width: 520px; background: rgba(20,8,45,.92); border: 2px solid #a855f7;
+          border-radius: 20px; padding: 32px 28px; box-shadow: 0 0 40px rgba(168,85,247,.45); }
+  h1 { text-align: center; font-size: 2.2rem; letter-spacing: 1px;
+       background: linear-gradient(90deg,#facc15,#f59e0b,#a855f7); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .brand { text-align: center; color: #c084fc; font-weight: 700; margin: 6px 0 4px; }
+  .dev { text-align: center; color: #d8b4fe; font-size: .9rem; margin-bottom: 24px; }
+  label { display: block; font-weight: 600; margin-bottom: 8px; }
+  input { width: 100%; padding: 14px; border-radius: 12px; border: 2px solid #7c3aed;
+          background: #1e1038; color: #fff; font-size: 1.05rem; outline: none; }
+  button { width: 100%; margin-top: 16px; padding: 15px; border: 0; border-radius: 12px; cursor: pointer;
+           font-size: 1.05rem; font-weight: 800; color: #1a0533;
+           background: linear-gradient(90deg,#facc15,#a855f7); }
+  button:disabled { opacity: .55; cursor: wait; }
+  .code { display: none; text-align: center; margin-top: 24px; }
+  .code .big { font-size: 2.4rem; font-weight: 900; letter-spacing: 6px; color: #facc15;
+               border: 2px dashed #a855f7; border-radius: 14px; padding: 16px; margin: 10px 0; }
+  .steps { color: #e9d5ff; font-size: .95rem; line-height: 1.55; }
+  .result { display: none; margin-top: 24px; }
+  .result h3 { color: #facc15; margin: 16px 0 8px; }
+  textarea { width: 100%; min-height: 90px; padding: 12px; border-radius: 12px; border: 2px solid #7c3aed;
+             background: #1e1038; color: #a5f3fc; font-size: .8rem; word-break: break-all; }
+  .short { font-size: 1.3rem; font-weight: 900; color: #a5f3fc; text-align: center;
+           border: 2px solid #06b6d4; border-radius: 12px; padding: 12px; }
+  .warn { margin-top: 20px; background: rgba(220,38,38,.15); border: 1px solid #ef4444;
+          color: #fecaca; border-radius: 12px; padding: 12px; font-size: .88rem; line-height: 1.5; }
+  .status { text-align: center; margin-top: 14px; color: #c084fc; min-height: 1.2em; }
+  .copy { background: #7c3aed; color: #fff; margin-top: 8px; padding: 10px; font-size: .95rem; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>A.T.D XMD v3</h1>
+  <div class="brand">Adez Tech Nexus</div>
+  <div class="dev">Dev: Arnold Adez • +254111783552 • WhatsApp Pair Website</div>
+
+  <label for="phone">Your WhatsApp number (with country code)</label>
+  <input id="phone" type="tel" placeholder="254111783552" autocomplete="tel">
+  <button id="pairBtn" onclick="pair()">🔗 Get Pair Code</button>
+  <div class="status" id="status"></div>
+
+  <div class="code" id="codeBox">
+    <div>Your pairing code:</div>
+    <div class="big" id="pairCode">--------</div>
+    <p class="steps">Open WhatsApp → <b>Settings</b> → <b>Linked devices</b> → <b>Link a device</b> →
+    <b>Link with phone number instead</b>, then enter this code.</p>
+  </div>
+
+  <div class="result" id="resultBox">
+    <h3>✅ Paired! Your Short Session ID</h3>
+    <div class="short" id="shortId"></div>
+    <button class="copy" onclick="copyText('shortId')">Copy Short Session ID</button>
+    <h3>Long Session ID (ADEZ~...)</h3>
+    <textarea id="longId" readonly></textarea>
+    <button class="copy" onclick="copyText('longId')">Copy Long Session ID</button>
+    <p class="steps" style="margin-top:14px">Put one of them in your bot as <b>SESSION_ID</b>.
+    For the short ID also set <b>SESSION_SERVER_URL</b> to this website's address.</p>
+  </div>
+
+  <div class="warn">⚠️ <b>Never share your session ID.</b> Anyone with it can log in to your WhatsApp.
+  Only use it in your own bot deployment.</div>
+</div>
+
+<script>
+let pollTimer = null;
+async function pair() {
+  const phone = document.getElementById('phone').value.replace(/\D/g, '');
+  const btn = document.getElementById('pairBtn');
+  const status = document.getElementById('status');
+  if (phone.length < 10) { status.textContent = 'Enter your number with country code, e.g. 254111783552'; return; }
+  btn.disabled = true;
+  status.textContent = 'Generating pair code...';
+  try {
+    const res = await fetch('/api/pair', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ phone })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to get pair code');
+    document.getElementById('pairCode').textContent = data.pairingCode;
+    document.getElementById('codeBox').style.display = 'block';
+    status.textContent = 'Waiting for you to link in WhatsApp...';
+    pollTimer = setInterval(() => poll(data.pairId), 3000);
+  } catch (e) {
+    status.textContent = e.message;
+    btn.disabled = false;
+  }
+}
+async function poll(pairId) {
+  try {
+    const res = await fetch('/api/pair/' + pairId + '/status');
+    const data = await res.json();
+    if (data.status === 'paired') {
+      clearInterval(pollTimer);
+      document.getElementById('status').textContent = 'Paired successfully ✅';
+      document.getElementById('shortId').textContent = data.shortSessionId;
+      document.getElementById('longId').value = data.longSessionId;
+      document.getElementById('resultBox').style.display = 'block';
+    } else if (data.status === 'failed' || data.status === 'expired') {
+      clearInterval(pollTimer);
+      document.getElementById('status').textContent = data.error || 'Pairing expired. Try again.';
+      document.getElementById('pairBtn').disabled = false;
+    }
+  } catch {}
+}
+function copyText(id) {
+  const el = document.getElementById(id);
+  navigator.clipboard.writeText(el.value || el.textContent);
+}
+</script>
+</body>
+</html>

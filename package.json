@@ -1,0 +1,1 @@
+{"dependencies":{"@whiskeysockets/baileys":"^6.7.18","pino":"^9.0.0"},"description":"A.T.D XMD v3 WhatsApp pair website - Adez Tech Nexus","engines":{"node":">=18"},"main":"server.js","name":"atd-xmd-pair-site","scripts":{"start":"node server.js"},"type":"commonjs","version":"3.0.0"}
