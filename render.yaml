@@ -1,0 +1,19 @@
+# Render Blueprint - https://render.com/docs/blueprint-spec
+# Deploy: Render Dashboard > New > Blueprint > select this repo.
+services:
+  - type: web
+    name: atd-xmd-pair-site
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: SESSION_SECRET
+        sync: false
+      # KEEP_ALIVE_URL is optional on Render: the site automatically
+      # self-pings RENDER_EXTERNAL_URL every 10 minutes.
+      - key: KEEP_ALIVE_INTERVAL_MINUTES
+        value: "10"

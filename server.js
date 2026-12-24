@@ -20,6 +20,7 @@ const {
   DisconnectReason,
 } = require('@whiskeysockets/baileys');
 const { encodeLongSession, makeShortId } = require('./lib/session');
+const { startKeepAlive } = require('./lib/keepalive');
 
 const PORT = process.env.PORT || 3000;
 const SESSION_SECRET = process.env.SESSION_SECRET || '';
@@ -169,8 +170,8 @@ const server = http.createServer(async (req, res) => {
       return res.end(html);
     }
 
-    if (req.method === 'GET' && url.pathname === '/health') {
-      return sendJson(res, 200, { ok: true, bot: 'A.T.D XMD v3', brand: 'Adez Tech Nexus', dev: 'Arnold Adez' });
+    if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/ping')) {
+      return sendJson(res, 200, { ok: true, bot: 'A.T.D XMD v3', brand: 'Adez Tech Nexus', dev: 'Arnold Adez', status: 'online', uptimeSeconds: Math.floor(process.uptime()) });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/pair') {
@@ -220,8 +221,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
-  server.listen(PORT, () => {
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`A.T.D XMD v3 pair website running on port ${PORT}`);
+    startKeepAlive();
     if (!SESSION_SECRET) {
       console.log('WARNING: SESSION_SECRET is not set. Short session IDs are bearer credentials - set SESSION_SECRET in production.');
     }
