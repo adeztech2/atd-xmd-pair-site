@@ -1,4 +1,4 @@
-# A.T.D XMD v3 Pair Website (Express + Baileys 7)
+# ADEZ XMD Pair Website (Express + Baileys 7)
 
 Enter number -> pairing code -> link in WhatsApp ->
 SESSION_ID is sent to your own WhatsApp. Session data is never

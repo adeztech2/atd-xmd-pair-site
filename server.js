@@ -1,4 +1,4 @@
-// A.T.D XMD v3 pair website - Express + Baileys 7 (ESM, Node >= 20)
+// ADEZ XMD pair website - Express + Baileys 7 (ESM, Node >= 20)
 // User enters number -> pairing code -> links in WhatsApp ->
 // SESSION_ID is sent to the user's OWN WhatsApp. Session data is
 // never logged and the temp session folder is deleted afterwards.
@@ -20,7 +20,7 @@ try { process.loadEnvFile(); } catch { /* no .env - fine */ }
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT !== undefined ? Number(process.env.PORT) : 3000;
-const BOT_NAME = process.env.BOT_NAME || 'A.T.D XMD v3';
+const BOT_NAME = process.env.BOT_NAME || 'ADEZ XMD';
 const PAIR_TTL_MS = 3 * 60_000;          // pairing expires after 3 minutes
 const MAX_PENDING = 20;                  // max simultaneous pairings
 const SESSIONS_ROOT = path.join(ROOT, 'sessions');
