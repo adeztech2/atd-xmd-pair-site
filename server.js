@@ -1,233 +1,218 @@
-/**
- * A.T.D XMD v3 pair website
- * Dev: Arnold Adez | Brand: Adez Tech Nexus
- *
- * Enter a WhatsApp number -> get a pairing code -> link in WhatsApp ->
- * receive a long session ID (ADEZ~...) and a short session ID (ADEZ-XXXX).
- *
- * SECURITY: a session ID is a full WhatsApp login. Never share it.
- * Set SESSION_SECRET on this server AND on the bot to protect short IDs.
- */
-const http = require('http');
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
-const pino = require('pino');
-const {
-  default: makeWASocket,
+// A.T.D XMD v3 pair website - Express + Baileys 7 (ESM, Node >= 20)
+// User enters number -> pairing code -> links in WhatsApp ->
+// SESSION_ID is sent to the user's OWN WhatsApp. Session data is
+// never logged and the temp session folder is deleted afterwards.
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import makeWASocket, {
   useMultiFileAuthState,
-  fetchLatestBaileysVersion,
   DisconnectReason,
-} = require('@whiskeysockets/baileys');
-const { encodeLongSession, makeShortId } = require('./lib/session');
-const { startKeepAlive } = require('./lib/keepalive');
+  fetchLatestBaileysVersion,
+} from '@whiskeysockets/baileys';
+import pino from 'pino';
+import { encodeSessionId } from './lib/session.js';
+import { startKeepAlive } from './lib/keepalive.js';
 
-const PORT = process.env.PORT || 3000;
-const SESSION_SECRET = process.env.SESSION_SECRET || '';
-const ROOT = __dirname;
-const SESSIONS_DIR = path.join(ROOT, 'sessions');
-const PAIRING_DIR = path.join(ROOT, 'pairing');
-fs.mkdirSync(SESSIONS_DIR, { recursive: true });
-fs.mkdirSync(PAIRING_DIR, { recursive: true });
+try { process.loadEnvFile(); } catch { /* no .env - fine */ }
 
-const pending = new Map(); // pairId -> { phone, status, sock, authDir, result, createdAt }
-const attempts = new Map(); // ip -> [timestamps]
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const PORT = process.env.PORT !== undefined ? Number(process.env.PORT) : 3000;
+const BOT_NAME = process.env.BOT_NAME || 'A.T.D XMD v3';
+const PAIR_TTL_MS = 3 * 60_000;          // pairing expires after 3 minutes
+const MAX_PENDING = 20;                  // max simultaneous pairings
+const SESSIONS_ROOT = path.join(ROOT, 'sessions');
+fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
 
-function sendJson(res, status, data) {
-  res.writeHead(status, { 'content-type': 'application/json' });
-  res.end(JSON.stringify(data));
-}
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '16kb' }));
+app.use(express.static(path.join(ROOT, 'public')));
 
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let body = '';
-    req.on('data', (chunk) => {
-      body += chunk;
-      if (body.length > 10000) reject(new Error('Body too large'));
-    });
-    req.on('end', () => {
-      try { resolve(body ? JSON.parse(body) : {}); } catch { reject(new Error('Invalid JSON')); }
-    });
-    req.on('error', reject);
-  });
-}
-
-function rateLimited(ip) {
+// --- Rate limiting: per IP and per phone number ---
+const ipHits = new Map();
+const phoneHits = new Map();
+function rateLimited(map, key, limit, windowMs) {
   const now = Date.now();
-  const list = (attempts.get(ip) || []).filter((t) => now - t < 10 * 60 * 1000);
-  list.push(now);
-  attempts.set(ip, list);
-  return list.length > 5;
+  const times = (map.get(key) || []).filter((t) => now - t < windowMs);
+  if (times.length >= limit) { map.set(key, times); return true; }
+  times.push(now); map.set(key, times); return false;
 }
+
+// --- Pending pairings ---
+const pending = new Map(); // pairId -> { status, phone, dir, sock, timer }
+
+function cleanup(pairId) {
+  const entry = pending.get(pairId);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  pending.delete(pairId);
+  try { entry.sock?.end?.(undefined); } catch { /* ignore */ }
+  fs.rmSync(entry.dir, { recursive: true, force: true });
+}
+
+// Delete unused/expired session folders (also leftovers from crashes).
+function sweepSessions() {
+  const now = Date.now();
+  for (const name of fs.readdirSync(SESSIONS_ROOT)) {
+    const dir = path.join(SESSIONS_ROOT, name);
+    try {
+      if (now - fs.statSync(dir).mtimeMs > PAIR_TTL_MS) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    } catch { /* ignore */ }
+  }
+}
+setInterval(sweepSessions, 60_000).unref?.();
+sweepSessions();
 
 async function startPairing(phone) {
   const pairId = crypto.randomUUID();
-  const authDir = path.join(PAIRING_DIR, pairId);
-  const { state, saveCreds } = await useMultiFileAuthState(authDir);
-  const { version } = await fetchLatestBaileysVersion();
+  const dir = path.join(SESSIONS_ROOT, pairId);
+  const { state, saveCreds } = await useMultiFileAuthState(dir);
+  const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+
   const sock = makeWASocket({
     version,
     auth: state,
     logger: pino({ level: 'silent' }),
     printQRInTerminal: false,
-    browser: ['A.T.D XMD v3', 'Chrome', '3.0.0'],
+    browser: [BOT_NAME, 'Chrome', '1.0.0'],
   });
 
-  const entry = { phone, status: 'waiting', sock, authDir, result: null, createdAt: Date.now() };
+  const entry = { status: 'waiting', phone, dir, sock, timer: null };
+  entry.timer = setTimeout(() => {
+    if (entry.status === 'waiting') entry.status = 'expired';
+    cleanup(pairId);
+  }, PAIR_TTL_MS);
+  entry.timer.unref?.();
   pending.set(pairId, entry);
+
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect } = update;
-    if (connection === 'open') {
+    if (connection === 'open' && entry.status === 'waiting') {
+      entry.status = 'paired';
       try {
-        // Give Baileys a moment to write the final creds.
-        await new Promise((r) => setTimeout(r, 1500));
-        const creds = JSON.parse(fs.readFileSync(path.join(authDir, 'creds.json'), 'utf8'));
-        const longSessionId = encodeLongSession(creds);
-        const shortSessionId = makeShortId();
-        fs.writeFileSync(
-          path.join(SESSIONS_DIR, `${shortSessionId}.json`),
-          JSON.stringify({ creds, phone, createdAt: new Date().toISOString() }, null, 2)
+        // Read the fresh credentials and send SESSION_ID to the
+        // user's own WhatsApp chat. Never log it.
+        const creds = JSON.parse(
+          fs.readFileSync(path.join(dir, 'creds.json'), 'utf8')
         );
-        entry.status = 'paired';
-        entry.result = { longSessionId, shortSessionId };
+        const sessionId = encodeSessionId(creds);
+        await sock.sendMessage(`${phone}@s.whatsapp.net`, {
+          text:
+            `🤖 *${BOT_NAME}*\n\nYour SESSION_ID is below. ` +
+            `Paste it into your bot's SESSION_ID environment variable.\n\n` +
+            `⚠️ Never share it - it is a full WhatsApp login.\n\n${sessionId}`,
+        });
+        entry.status = 'sent';
       } catch (error) {
-        entry.status = 'failed';
-        entry.error = error.message;
+        entry.status = 'error';
+        console.error('Failed to send SESSION_ID:', error.message);
+      } finally {
+        // Give WhatsApp a moment, then delete the temp session.
+        setTimeout(() => cleanup(pairId), 3000).unref?.();
       }
-      setTimeout(() => { try { sock.end(undefined); } catch {} }, 2000);
     }
-    if (connection === 'close' && entry.status === 'waiting') {
+    if (connection === 'close') {
       const status = lastDisconnect?.error?.output?.statusCode;
-      if (status === DisconnectReason.loggedOut) {
-        entry.status = 'failed';
-        entry.error = 'Pairing was rejected or logged out. Try again.';
-      }
-      // Other closes (restart required after pairing) are normal:
-      // Baileys reconnects with the saved creds and then opens.
-      if (status === DisconnectReason.restartRequired) {
-        entry.status = 'waiting';
-        reconnect(entry, pairId).catch(() => {});
+      // 515 restartRequired is normal right after pairing: reconnect
+      // once with the same auth so 'open' can fire and send the ID.
+      if (status === DisconnectReason.restartRequired && entry.status === 'waiting') {
+        entry.status = 'restarting';
+        setTimeout(() => reconnect(pairId).catch(() => cleanup(pairId)), 1000).unref?.();
+      } else if (entry.status === 'waiting') {
+        entry.status = 'error';
+        setTimeout(() => cleanup(pairId), 1000).unref?.();
       }
     }
   });
 
-  // Request the pairing code once the socket is ready.
-  await new Promise((r) => setTimeout(r, 3000));
+  // Wait until the socket is ready, then request the pairing code.
   if (!sock.authState.creds.registered) {
-    const pairingCode = await sock.requestPairingCode(phone);
-    entry.pairingCode = pairingCode;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const code = await sock.requestPairingCode(phone);
+    return { pairId, pairingCode: code };
   }
-
-  // Clean up abandoned pairings after 5 minutes.
-  setTimeout(() => {
-    if (entry.status === 'waiting') {
-      entry.status = 'expired';
-      try { sock.end(undefined); } catch {}
-    }
-  }, 5 * 60 * 1000);
-
-  return { pairId, pairingCode: entry.pairingCode };
+  throw new Error('Already registered');
 }
 
-async function reconnect(entry, pairId) {
-  const { state, saveCreds } = await useMultiFileAuthState(entry.authDir);
-  const { version } = await fetchLatestBaileysVersion();
+async function reconnect(pairId) {
+  const entry = pending.get(pairId);
+  if (!entry) return;
+  const { state, saveCreds } = await useMultiFileAuthState(entry.dir);
+  const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
   const sock = makeWASocket({
-    version,
-    auth: state,
-    logger: pino({ level: 'silent' }),
-    printQRInTerminal: false,
-    browser: ['A.T.D XMD v3', 'Chrome', '3.0.0'],
+    version, auth: state, logger: pino({ level: 'silent' }),
+    printQRInTerminal: false, browser: [BOT_NAME, 'Chrome', '1.0.0'],
   });
   entry.sock = sock;
+  entry.status = 'waiting';
   sock.ev.on('creds.update', saveCreds);
   sock.ev.on('connection.update', async ({ connection }) => {
-    if (connection !== 'open' || entry.status === 'paired') return;
-    await new Promise((r) => setTimeout(r, 1500));
-    const creds = JSON.parse(fs.readFileSync(path.join(entry.authDir, 'creds.json'), 'utf8'));
-    const longSessionId = encodeLongSession(creds);
-    const shortSessionId = makeShortId();
-    fs.writeFileSync(
-      path.join(SESSIONS_DIR, `${shortSessionId}.json`),
-      JSON.stringify({ creds, phone: entry.phone, createdAt: new Date().toISOString() }, null, 2)
-    );
-    entry.status = 'paired';
-    entry.result = { longSessionId, shortSessionId };
-    setTimeout(() => { try { sock.end(undefined); } catch {} }, 2000);
+    if (connection === 'open' && entry.status === 'waiting') {
+      entry.status = 'paired';
+      try {
+        const creds = JSON.parse(fs.readFileSync(path.join(entry.dir, 'creds.json'), 'utf8'));
+        await sock.sendMessage(`${entry.phone}@s.whatsapp.net`, {
+          text: `🤖 *${BOT_NAME}*\n\nYour SESSION_ID:\n\n⚠️ Never share it.\n\n${encodeSessionId(creds)}`,
+        });
+        entry.status = 'sent';
+      } catch (error) {
+        entry.status = 'error';
+        console.error('Failed to send SESSION_ID:', error.message);
+      } finally {
+        setTimeout(() => cleanup(pairId), 3000).unref?.();
+      }
+    }
   });
-  return pairId;
 }
 
-const server = http.createServer(async (req, res) => {
+app.get('/health', (req, res) => res.json({
+  ok: true, bot: BOT_NAME, brand: 'Adez Tech Nexus', dev: 'Arnold Adez',
+  status: 'online', uptimeSeconds: Math.floor(process.uptime()),
+}));
+app.get('/ping', (req, res) => res.redirect('/health'));
+
+app.post('/api/pair', async (req, res) => {
   try {
-    const url = new URL(req.url, `http://${req.headers.host}`);
-
-    if (req.method === 'GET' && url.pathname === '/') {
-      const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      return res.end(html);
+    const phone = String(req.body?.phone || '').replace(/\D/g, '');
+    if (phone.length < 10 || phone.length > 15) {
+      return res.status(400).json({ error: 'Enter your WhatsApp number with country code, e.g. 254111783552' });
     }
-
-    if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/ping')) {
-      return sendJson(res, 200, { ok: true, bot: 'A.T.D XMD v3', brand: 'Adez Tech Nexus', dev: 'Arnold Adez', status: 'online', uptimeSeconds: Math.floor(process.uptime()) });
+    if (rateLimited(ipHits, req.ip || 'unknown', 5, 10 * 60_000) ||
+        rateLimited(phoneHits, phone, 3, 10 * 60_000)) {
+      return res.status(429).json({ error: 'Too many attempts. Wait 10 minutes and try again.' });
     }
-
-    if (req.method === 'POST' && url.pathname === '/api/pair') {
-      if (rateLimited(req.socket.remoteAddress || 'unknown')) {
-        return sendJson(res, 429, { error: 'Too many attempts. Wait 10 minutes and try again.' });
-      }
-      const { phone: rawPhone } = await readBody(req);
-      const phone = String(rawPhone || '').replace(/\D/g, '');
-      if (phone.length < 10 || phone.length > 15) {
-        return sendJson(res, 400, { error: 'Enter your WhatsApp number with country code, e.g. 254111783552' });
-      }
-      const { pairId, pairingCode } = await startPairing(phone);
-      return sendJson(res, 200, {
-        pairId,
-        pairingCode,
-        instructions: 'WhatsApp > Settings > Linked devices > Link a device > Link with phone number instead, then enter this code.',
-      });
+    if (pending.size >= MAX_PENDING) {
+      return res.status(503).json({ error: 'Server busy. Try again in a minute.' });
     }
-
-    const statusMatch = url.pathname.match(/^\/api\/pair\/([\w-]+)\/status$/);
-    if (req.method === 'GET' && statusMatch) {
-      const entry = pending.get(statusMatch[1]);
-      if (!entry) return sendJson(res, 404, { error: 'Pairing not found or expired' });
-      return sendJson(res, 200, {
-        status: entry.status,
-        error: entry.error || null,
-        ...(entry.status === 'paired' ? entry.result : {}),
-      });
-    }
-
-    const sessionMatch = url.pathname.match(/^\/api\/session\/(ADEZ-[A-Z0-9]+)$/i);
-    if (req.method === 'GET' && sessionMatch) {
-      if (SESSION_SECRET && req.headers['x-session-secret'] !== SESSION_SECRET) {
-        return sendJson(res, 401, { error: 'Invalid session secret' });
-      }
-      const file = path.join(SESSIONS_DIR, `${sessionMatch[1].toUpperCase()}.json`);
-      if (!fs.existsSync(file)) return sendJson(res, 404, { error: 'Short session ID not found' });
-      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return sendJson(res, 200, { longSessionId: encodeLongSession(data.creds) });
-    }
-
-    return sendJson(res, 404, { error: 'Not found' });
+    const { pairId, pairingCode } = await startPairing(phone);
+    return res.json({
+      pairId, pairingCode,
+      instructions: 'WhatsApp > Settings > Linked devices > Link a device > Link with phone number instead, then enter this code. Your SESSION_ID will be sent to your own WhatsApp.',
+    });
   } catch (error) {
-    console.error(error);
-    return sendJson(res, 500, { error: error.message || 'Server error' });
+    console.error('Pairing failed:', error.message);
+    return res.status(500).json({ error: 'Could not get a pairing code. Check the number and try again.' });
   }
 });
 
-if (require.main === module) {
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`A.T.D XMD v3 pair website running on port ${PORT}`);
+app.get('/api/pair/:pairId/status', (req, res) => {
+  const entry = pending.get(req.params.pairId);
+  if (!entry) return res.status(404).json({ status: 'expired' });
+  return res.json({ status: entry.status }); // never returns session data
+});
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`${BOT_NAME} pair website on port ${PORT}`);
     startKeepAlive();
-    if (!SESSION_SECRET) {
-      console.log('WARNING: SESSION_SECRET is not set. Short session IDs are bearer credentials - set SESSION_SECRET in production.');
-    }
   });
 }
 
-module.exports = { server };
+export default app;

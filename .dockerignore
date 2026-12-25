@@ -1,6 +1,5 @@
 node_modules
 sessions
-pairing
 .env
 *.log
 .git
