@@ -32,6 +32,7 @@
   <input id="phone" inputmode="tel" placeholder="WhatsApp number e.g. 254111783552">
   <button id="btn">Get Pairing Code</button>
   <div id="code" class="code"></div>
+  <button id="copyBtn" style="display:none">📋 Copy code</button>
   <p id="msg" class="msg">Enter your number with country code. After linking,
   your SESSION_ID will be sent to your own WhatsApp.</p>
 </div>
@@ -39,9 +40,22 @@
 const btn = document.getElementById('btn');
 const msg = document.getElementById('msg');
 const codeEl = document.getElementById('code');
+const copyBtn = document.getElementById('copyBtn');
+let currentCode = '';
+copyBtn.onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(currentCode);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = currentCode; document.body.appendChild(ta);
+    ta.select(); document.execCommand('copy'); ta.remove();
+  }
+  copyBtn.textContent = '✅ Copied!';
+  setTimeout(() => { copyBtn.textContent = '📋 Copy code'; }, 2000);
+};
 btn.onclick = async () => {
   const phone = document.getElementById('phone').value.replace(/\D/g, '');
-  btn.disabled = true; codeEl.textContent = '';
+  btn.disabled = true; codeEl.textContent = ''; copyBtn.style.display = 'none';
   msg.className = 'msg'; msg.textContent = 'Requesting pairing code...';
   try {
     const r = await fetch('/api/pair', {
@@ -51,6 +65,8 @@ btn.onclick = async () => {
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || 'Failed');
     codeEl.textContent = data.pairingCode;
+    currentCode = data.pairingCode;
+    copyBtn.style.display = 'block';
     msg.textContent = data.instructions;
     const timer = setInterval(async () => {
       const s = await (await fetch('/api/pair/' + data.pairId + '/status')).json();

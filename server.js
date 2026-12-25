@@ -68,6 +68,30 @@ function sweepSessions() {
 setInterval(sweepSessions, 60_000).unref?.();
 sweepSessions();
 
+
+// Send SESSION_ID to the user's OWN WhatsApp only. Never log it.
+// 1) Plain message containing ONLY the ID (long-press > Copy = exact ID).
+// 2) Best-effort "Copy Session ID" cta_copy button - never relied on,
+//    never replaces the plain message.
+export async function sendSessionId(sock, phone, sessionId) {
+  const jid = `${phone}@s.whatsapp.net`;
+  await sock.sendMessage(jid, { text: sessionId });
+  try {
+    await sock.sendMessage(jid, {
+      interactive: {
+        body: `🤖 *${BOT_NAME}*\n\nAbove is your SESSION_ID. Paste it into your bot's SESSION_ID environment variable.\n\n⚠️ Never share it - it is a full WhatsApp login.`,
+        footer: 'Adez Tech Nexus',
+        nativeFlow: {
+          buttons: [{ type: 'cta_copy', text: '📋 Copy Session ID', code: sessionId }],
+        },
+      },
+    });
+  } catch (error) {
+    // Plain message already delivered; button is optional.
+    console.error('Copy button failed (plain SESSION_ID already sent):', error.message);
+  }
+}
+
 async function startPairing(phone) {
   const pairId = crypto.randomUUID();
   const dir = path.join(SESSIONS_ROOT, pairId);
@@ -102,13 +126,7 @@ async function startPairing(phone) {
         const creds = JSON.parse(
           fs.readFileSync(path.join(dir, 'creds.json'), 'utf8')
         );
-        const sessionId = encodeSessionId(creds);
-        await sock.sendMessage(`${phone}@s.whatsapp.net`, {
-          text:
-            `🤖 *${BOT_NAME}*\n\nYour SESSION_ID is below. ` +
-            `Paste it into your bot's SESSION_ID environment variable.\n\n` +
-            `⚠️ Never share it - it is a full WhatsApp login.\n\n${sessionId}`,
-        });
+        await sendSessionId(sock, phone, encodeSessionId(creds));
         entry.status = 'sent';
       } catch (error) {
         entry.status = 'error';
@@ -158,9 +176,7 @@ async function reconnect(pairId) {
       entry.status = 'paired';
       try {
         const creds = JSON.parse(fs.readFileSync(path.join(entry.dir, 'creds.json'), 'utf8'));
-        await sock.sendMessage(`${entry.phone}@s.whatsapp.net`, {
-          text: `🤖 *${BOT_NAME}*\n\nYour SESSION_ID:\n\n⚠️ Never share it.\n\n${encodeSessionId(creds)}`,
-        });
+        await sendSessionId(sock, entry.phone, encodeSessionId(creds));
         entry.status = 'sent';
       } catch (error) {
         entry.status = 'error';
