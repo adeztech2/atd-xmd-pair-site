@@ -7,7 +7,7 @@ await new Promise((r) => server.on('listening', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
 const health = await (await fetch(`${base}/health`)).json();
-assert(health.ok && health.bot.includes('A.T.D XMD'));
+assert(health.ok && health.bot.includes('ADEZ XMD'));
 const home = await (await fetch(`${base}/`)).text();
 assert(home.includes('Get Pairing Code'));
 const bad = await fetch(`${base}/api/pair`, {

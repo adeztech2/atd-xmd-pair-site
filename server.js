@@ -188,6 +188,12 @@ async function reconnect(pairId) {
   });
 }
 
+app.get('/banner.jpg', (req, res) => {
+  try {
+    const b64 = fs.readFileSync(path.join(ROOT, 'public', 'banner.jpg.b64'), 'utf8');
+    res.type('jpg').send(Buffer.from(b64.trim(), 'base64'));
+  } catch { res.status(404).end(); }
+});
 app.get('/health', (req, res) => res.json({
   ok: true, bot: BOT_NAME, brand: 'Adez Tech Nexus', dev: 'Arnold Adez',
   status: 'online', uptimeSeconds: Math.floor(process.uptime()),
