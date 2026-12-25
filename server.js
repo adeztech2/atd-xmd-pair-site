@@ -23,7 +23,7 @@ const PORT = process.env.PORT !== undefined ? Number(process.env.PORT) : 3000;
 const BOT_NAME = process.env.BOT_NAME || 'ADEZ XMD';
 const PAIR_TTL_MS = 3 * 60_000;          // pairing expires after 3 minutes
 const MAX_PENDING = 20;                  // max simultaneous pairings
-const SESSIONS_ROOT = path.join(ROOT, 'sessions');
+const SESSIONS_ROOT = process.env.VERCEL ? '/tmp/sessions' : path.join(ROOT, 'sessions');
 fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
 
 const app = express();
